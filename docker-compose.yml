@@ -1,0 +1,176 @@
+version: '3.8'
+
+services:
+  # База данных для Keycloak
+  postgres:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: keycloak
+      POSTGRES_USER: keycloak
+      POSTGRES_PASSWORD: password
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    networks:
+      - keycloak-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U keycloak"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # Keycloak
+  keycloak:
+    image: quay.io/keycloak/keycloak:22.0.5
+    command: start-dev
+    environment:
+      KC_DB: postgres
+      KC_DB_URL_HOST: postgres
+      KC_DB_URL_DATABASE: keycloak
+      KC_DB_USERNAME: keycloak
+      KC_DB_PASSWORD: password
+      KEYCLOAK_ADMIN: admin
+      KEYCLOAK_ADMIN_PASSWORD: admin
+      KC_HOSTNAME: localhost
+      KC_HOSTNAME_PORT: 8080
+      KC_HOSTNAME_STRICT_BACKCHANNEL: "false"
+      KC_HTTP_ENABLED: "true"
+      KC_PROXY: edge
+    ports:
+      - "8080:8080"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - keycloak-network
+      - api-network
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health/ready"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # API Gateway - Kong
+  kong-database:
+    image: postgres:15-alpine
+    environment:
+      POSTGRES_DB: kong
+      POSTGRES_USER: kong
+      POSTGRES_PASSWORD: kong
+    volumes:
+      - kong_data:/var/lib/postgresql/data
+    networks:
+      - kong-network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U kong"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  kong-migrations:
+    image: kong:3.4-alpine
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+    command: "kong migrations bootstrap"
+    depends_on:
+      kong-database:
+        condition: service_healthy
+    networks:
+      - kong-network
+    restart: on-failure
+
+  kong:
+    image: kong:3.4-alpine
+    environment:
+      KONG_DATABASE: postgres
+      KONG_PG_HOST: kong-database
+      KONG_PG_USER: kong
+      KONG_PG_PASSWORD: kong
+      KONG_PROXY_ACCESS_LOG: /dev/stdout
+      KONG_ADMIN_ACCESS_LOG: /dev/stdout
+      KONG_PROXY_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_ERROR_LOG: /dev/stderr
+      KONG_ADMIN_LISTEN: 0.0.0.0:8001
+      KONG_ADMIN_GUI_URL: http://localhost:8002
+      KONG_PORTAL_GUI_HOST: localhost:8003
+      KONG_PLUGINS: bundled,oidc
+    ports:
+      - "8000:8000"  # Proxy port
+      - "8001:8001"  # Admin API
+      - "8002:8002"  # Kong Manager
+      - "8003:8003"  # Dev Portal
+    depends_on:
+      - kong-migrations
+    volumes:
+      - ./kong/plugins:/usr/local/kong/plugins
+      - ./kong/kong.yml:/kong.yml
+    networks:
+      - kong-network
+      - api-network
+    healthcheck:
+      test: ["CMD", "kong", "health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # Первый API сервис (без token exchange)
+  api-service-1:
+    build:
+      context: ./api1
+      dockerfile: Dockerfile
+    environment:
+      - CLIENT_ID=testclient01
+      - KEYCLOAK_URL=http://keycloak:8080
+      - REALM=master
+    ports:
+      - "5001:5000"
+    networks:
+      - api-network
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  # Второй API сервис (с token exchange)
+  api-service-2:
+    build:
+      context: ./api2
+      dockerfile: Dockerfile
+    environment:
+      - CLIENT_ID=testclient02
+      - KEYCLOAK_URL=http://keycloak:8080
+      - REALM=master
+      - AUDIENCE=api-service-2
+    ports:
+      - "5002:5000"
+    networks:
+      - api-network
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  # Сервис для генерации токенов (удобства ради)
+  token-generator:
+    build:
+      context: ./token-generator
+      dockerfile: Dockerfile
+    environment:
+      - KEYCLOAK_URL=http://keycloak:8080
+      - REALM=master
+    ports:
+      - "5003:5000"
+    networks:
+      - api-network
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+networks:
+  keycloak-network:
+  kong-network:
+  api-network:
+
+volumes:
+  postgres_data:
+  kong_data:

@@ -1,0 +1,48 @@
+_format_version: "3.0"
+_transform: true
+
+services:
+  - name: api-service-1
+    url: http://api-service-1:5000
+    routes:
+      - name: api-service-1-route
+        paths:
+          - /api1
+        strip_path: true
+    plugins:
+      - name: oidc
+        config:
+          client_id: testclient01
+          client_secret: testclient01-secret
+          discovery: http://keycloak:8080/realms/master/.well-known/openid-configuration
+          realm: master
+          redirect_uri: http://localhost:8000/api1/callback
+          scope: openid profile email
+          session_secret: some-secret-key-123
+          bearer_only: "yes"
+          filters: "none"
+
+  - name: api-service-2
+    url: http://api-service-2:5000
+    routes:
+      - name: api-service-2-route
+        paths:
+          - /api2
+        strip_path: true
+    plugins:
+      - name: oidc
+        config:
+          client_id: testclient02
+          client_secret: testclient02-secret
+          discovery: http://keycloak:8080/realms/master/.well-known/openid-configuration
+          realm: master
+          redirect_uri: http://localhost:8000/api2/callback
+          scope: openid profile email
+          session_secret: some-secret-key-456
+          bearer_only: "yes"
+          filters: "none"
+          # Настройки для token exchange
+          token_exchange:
+            enabled: true
+            target_client_id: testclient02
+            target_audience: api-service-2
